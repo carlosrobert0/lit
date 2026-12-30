@@ -298,7 +298,7 @@ export class Virtualizer {
       includeSelf
     );
 
-    this._scrollerController = new ScrollerController(
+    this._scrollerController = ScrollerController.for(
       this,
       this._clippingAncestors[0]
     );
@@ -591,7 +591,7 @@ export class Virtualizer {
       }
       window.performance.mark('uv-start');
     }
-    if (this._scrollerController!.correctingScrollError === false) {
+    if (this._scrollerController!.isExternalScroll(this)) {
       // This is a user-initiated scroll, so we unpin the layout
       this._layout?.unpin();
     }
@@ -756,10 +756,13 @@ export class Virtualizer {
       const {scrollTop, scrollLeft} = this._scrollerController!;
       const {top, left} = this._scrollError;
       this._scrollError = null;
-      this._scrollerController!.correctScrollError({
-        top: scrollTop - top,
-        left: scrollLeft - left,
-      });
+      this._scrollerController!.correctScrollError(
+        {
+          top: scrollTop - top,
+          left: scrollLeft - left,
+        },
+        this._layout!.pin === null ? null : this
+      );
     }
   }
 
@@ -785,6 +788,7 @@ export class Virtualizer {
         const {behavior} = options;
         this._updateScrollIntoViewCoordinates =
           this._scrollerController!.managedScrollTo(
+            this,
             Object.assign(coordinates, {behavior}),
             () => this._layout!.getScrollIntoViewCoordinates(options),
             () => (this._scrollIntoViewTarget = null)

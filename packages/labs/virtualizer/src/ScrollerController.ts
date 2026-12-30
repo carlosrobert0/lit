@@ -66,7 +66,22 @@ export class ScrollerShim {
   }
 }
 
+// One controller per scroll container, shared by all of its virtualizers
+const controllers = new WeakMap<Element | Window, ScrollerController>();
+
 export class ScrollerController extends ScrollerShim {
+  static for(client: unknown, element?: Element) {
+    const node = element ?? window;
+    let controller = controllers.get(node);
+    if (controller === undefined) {
+      controller = new ScrollerController(client, element);
+      controllers.set(node, controller);
+    } else {
+      controller._attach(client);
+    }
+    return controller;
+  }
+
   private _originalScrollTo:
     | typeof Element.prototype.scrollTo
     | typeof window.scrollTo;
@@ -79,6 +94,7 @@ export class ScrollerController extends ScrollerShim {
   private _clients = new Set<unknown>();
   private _retarget: Nullable<retargetScrollCallback> = null;
   private _end: Nullable<endScrollCallback> = null;
+  private _managedScrollClient: unknown = null;
   private __destination: Nullable<ScrollToOptions> = null;
 
   constructor(client: unknown, element?: Element) {
@@ -98,6 +114,8 @@ export class ScrollerController extends ScrollerShim {
   }
 
   public correctingScrollError = false;
+  // Set while the correction in progress is being made to hold a client's pin
+  private _pinningClient: unknown = null;
 
   private get _destination() {
     return this.__destination;
@@ -149,6 +167,7 @@ export class ScrollerController extends ScrollerShim {
     }
     if (options.behavior === 'smooth') {
       this._setDestination(options);
+      this._managedScrollClient = null;
       this._retarget = retarget;
       this._end = end;
     } else {
@@ -182,6 +201,7 @@ export class ScrollerController extends ScrollerShim {
     this.__destination = null;
     this._retarget = null;
     this._end = null;
+    this._managedScrollClient = null;
   }
 
   private _updateManagedScrollTo(coordinates: ScrollToCoordinates) {
@@ -193,16 +213,35 @@ export class ScrollerController extends ScrollerShim {
   }
 
   public managedScrollTo(
+    client: unknown,
     options: ScrollToOptions,
     retarget: retargetScrollCallback,
     end: endScrollCallback
   ) {
     this._scrollTo(options, retarget, end);
+    this._managedScrollClient = client;
     return this._updateManagedScrollTo;
   }
 
-  public correctScrollError(coordinates: ScrollToCoordinates) {
+  /**
+   * Whether a scroll event should be treated by `client` as initiated by
+   * something other than virtualizer error correction. Two clients can't both
+   * hold a pin on one scroller, so a correction made for another client's pin
+   * counts too.
+   */
+  public isExternalScroll(client: unknown) {
+    return (
+      !this.correctingScrollError ||
+      (this._pinningClient !== null && this._pinningClient !== client)
+    );
+  }
+
+  public correctScrollError(
+    coordinates: ScrollToCoordinates,
+    pinningClient: unknown = null
+  ) {
     this.correctingScrollError = true;
+    this._pinningClient = pinningClient;
     requestAnimationFrame(() =>
       requestAnimationFrame(() => (this.correctingScrollError = false))
     );
@@ -239,6 +278,10 @@ export class ScrollerController extends ScrollerShim {
 
   public detach(client: unknown) {
     this._clients.delete(client);
+    // Don't keep calling back into a client that's gone
+    if (client === this._managedScrollClient) {
+      this._resetScrollState();
+    }
 
     /**
      * If there aren't any more clients, then return the node's default
@@ -249,6 +292,7 @@ export class ScrollerController extends ScrollerShim {
       this._node.scrollBy = this._originalScrollBy;
       this._node.scroll = this._originalScroll;
       this._node.removeEventListener('scroll', this._checkForArrival);
+      controllers.delete(this._node);
     }
     return null;
   }
